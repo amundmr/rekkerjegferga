@@ -6,13 +6,24 @@
 		stops,
 		selectedIndex,
 		favourites,
+		selectedRoadMeters = null,
 		onselect
 	}: {
 		stops: FerryStop[];
 		selectedIndex: number;
 		favourites: Record<string, string>;
+		// Road distance of the computed route to the selected stop, once
+		// known. Each stop's own distanceMeters is straight-line (that's
+		// what Entur / the area search give), which can be far shorter than
+		// the drive across fjords and mountains — so it's labelled as such.
+		selectedRoadMeters?: number | null;
 		onselect: (index: number) => void;
 	} = $props();
+
+	function distanceLabel(stop: FerryStop, i: number): string {
+		if (i === selectedIndex && selectedRoadMeters !== null) return formatDistance(selectedRoadMeters);
+		return `${formatDistance(stop.distanceMeters)} luftlinje`;
+	}
 </script>
 
 <div class="switcher">
@@ -24,7 +35,7 @@
 				{/if}
 				<span class="name">{stop.name}</span>
 			</span>
-			<span class="distance">{formatDistance(stop.distanceMeters)}</span>
+			<span class="distance">{distanceLabel(stop, i)}</span>
 		</button>
 	{/each}
 </div>
@@ -78,6 +89,9 @@
 
 	.distance {
 		display: block;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-size: 11px;
 		margin-top: 2px;
 		color: inherit;

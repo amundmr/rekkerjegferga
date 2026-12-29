@@ -206,6 +206,7 @@
 		areaMode = false;
 		areaNotice = null;
 		noFerryFreeRoute = false;
+		distanceMeters = null;
 		loadingStops = true;
 		const result = await ferryService.nearbyStops(lat, lng);
 		stops = sortStops(result);
@@ -709,7 +710,7 @@
 				/>
 			{/if}
 			<div class="bottom-bar">
-				<PortSwitcher {stops} {selectedIndex} {favourites} onselect={selectStop} />
+				<PortSwitcher {stops} {selectedIndex} {favourites} selectedRoadMeters={distanceMeters} onselect={selectStop} />
 				<OverflowMenu
 					oninfo={() => (infoOpen = true)}
 					oncustomorigin={enterCustomOriginMode}
