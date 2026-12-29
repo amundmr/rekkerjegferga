@@ -1,5 +1,7 @@
 # Rekker jeg ferga?
 
+![Rekker jeg ferga? — kjøretid og margin, avgangsliste for 48 timer, og søk etter fergekaier i et område](docs/screenshot.png)
+
 Sanntids ferge-kalkulator for Norge. Viser kjøretid til nærmeste fergekai og margin til neste avgang.
 
 ## Funksjoner
