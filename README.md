@@ -63,8 +63,8 @@ npx wrangler secret put GOOGLE_MAPS_API_KEY
 
 ## API-nøkler
 
-- **Maps JS API-nøkkel** (frontend) — ligger i `web-app/src/app.html`, begrenset til `*.rekkerjegferga.pages.dev/*` i Google Cloud Console
-- **Routes API-nøkkel** (backend) — lagret som Wrangler secret `GOOGLE_MAPS_API_KEY`, kun Routes API aktivert, ingen referrer-begrensning
+- **Maps JS API-nøkkel** (frontend) — ligger i `web-app/src/app.html`, begrenset til `*.rekkerjegferga.no/*` og `*.rekkerjegferga.pages.dev/*` i Google Cloud Console
+- **Routes/Places API-nøkkel** (backend) — separat nøkkel, lagret som Wrangler secret `GOOGLE_MAPS_API_KEY`. Ingen HTTP-referrer-begrensning (Worker-kall har ikke Referer-header — det ville blokkert alt), men API-begrenset til kun Routes API og Places API (New)
 
 ## Kjente/pågående problemer
 
