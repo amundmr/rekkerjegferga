@@ -441,11 +441,22 @@
 		}
 		areaSearching = true;
 		areaNotice = null;
+		const center = mapComponent?.getCenter() ?? {
+			lat: (bounds.north + bounds.south) / 2,
+			lng: (bounds.east + bounds.west) / 2
+		};
 		const result = await ferryService.stopsInArea(bounds, routingOrigin());
 		areaSearching = false;
 		captureRefCamera();
 		areaMode = true;
-		stops = sortStops(result);
+		// Order by closeness to the middle of the searched view — the user
+		// panned there for a reason, so the port they're after is most likely
+		// the one in the middle, not the one nearest their own position (which
+		// may be an island at the edge with no road). The chip label still
+		// shows the distance from the routing origin.
+		const fromCenter = (st: FerryStop) =>
+			haversineMeters(center, { lat: st.latitude, lng: st.longitude });
+		stops = [...result].sort((a, b) => fromCenter(a) - fromCenter(b));
 		selectedIndex = 0;
 		noFerryFreeRoute = false;
 		driveTimeSeconds = null;
