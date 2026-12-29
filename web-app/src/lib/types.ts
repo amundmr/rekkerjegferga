@@ -29,6 +29,9 @@ export interface DriveTimeResult {
 	durationSeconds: number | null;
 	distanceMeters: number | null;
 	route: LatLng[];
+	// Set when the route was requested with avoidFerries and the port can't
+	// be reached by road alone (it needs another ferry first).
+	noFerryFreeRoute?: boolean;
 }
 
 export function haversineMeters(a: LatLng, b: LatLng): number {

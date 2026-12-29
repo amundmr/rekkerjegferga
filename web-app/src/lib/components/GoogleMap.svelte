@@ -105,6 +105,18 @@
 		return map;
 	}
 
+	export function getZoom(): number | undefined {
+		return map?.getZoom();
+	}
+
+	export function getBounds(): { south: number; west: number; north: number; east: number } | undefined {
+		const b = map?.getBounds();
+		if (!b) return undefined;
+		const sw = b.getSouthWest();
+		const ne = b.getNorthEast();
+		return { south: sw.lat(), west: sw.lng(), north: ne.lat(), east: ne.lng() };
+	}
+
 	export function getCenter(): LatLng | undefined {
 		const c = map?.getCenter();
 		return c ? { lat: c.lat(), lng: c.lng() } : undefined;

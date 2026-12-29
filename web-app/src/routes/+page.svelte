@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Car, ChevronDown, MapPin, Star } from 'lucide-svelte';
+	import { Car, ChevronDown, MapPin, Search, Star } from 'lucide-svelte';
 	import GoogleMap from '$lib/components/GoogleMap.svelte';
 	import DepartureSheet from '$lib/components/DepartureSheet.svelte';
 	import PortSwitcher from '$lib/components/PortSwitcher.svelte';
@@ -76,6 +76,24 @@
 	let route = $state<LatLng[]>([]);
 
 	let selectedStop = $derived(stops[selectedIndex] as FerryStop | undefined);
+
+	// "Søk etter fergekaier her": once the user pans/zooms the map away from
+	// where the app last put it, a button offers to list every car-ferry port
+	// in the visible area instead of only the nearest ones. In that mode
+	// routes must reach the chosen port by road alone (no other ferry first).
+	let areaMode = $state(false);
+	let areaSearchVisible = $state(false);
+	let areaSearching = $state(false);
+	let areaNotice = $state<string | null>(null);
+	let noFerryFreeRoute = $state(false);
+	// The camera the app itself last settled on (initial view, programmatic
+	// moves, or the area just searched); the search button appears when the
+	// user's camera differs meaningfully from it.
+	let refCamera: { center: LatLng; zoom: number } | null = null;
+	// Larger than this (in degrees) and the search gets slow and heavy;
+	// ask the user to zoom in instead.
+	const MAX_AREA_LAT_SPAN = 2.5;
+	const MAX_AREA_LNG_SPAN = 5;
 
 	// Above this speed we treat the user as actively driving rather than
 	// standing still. GPS speed is noisy, so this is a coarse threshold, not
@@ -175,7 +193,19 @@
 		});
 	}
 
+	// The point drive time is measured from: the custom origin if one is
+	// placed, else the device position — but never the whole-Norway
+	// fallback view, which is just a map center, not a real location.
+	function routingOrigin(): LatLng | null {
+		if (customOrigin) return customOrigin;
+		if (position && position !== NORWAY_FALLBACK) return position;
+		return null;
+	}
+
 	async function loadStopsFor(lat: number, lng: number) {
+		areaMode = false;
+		areaNotice = null;
+		noFerryFreeRoute = false;
 		loadingStops = true;
 		const result = await ferryService.nearbyStops(lat, lng);
 		stops = sortStops(result);
@@ -214,17 +244,23 @@
 	}
 
 	async function refreshDriveTime() {
-		const origin = customOrigin ?? position;
+		const origin = routingOrigin();
 		const stop = selectedStop;
 		if (!origin || !stop) return;
+		const avoidFerries = areaMode;
 		const result = await driveTimeService.getDriveTime({
 			originLat: origin.lat,
 			originLng: origin.lng,
 			destLat: stop.latitude,
 			destLng: stop.longitude,
 			destinationStopId: stop.id,
-			destinationName: stop.name
+			destinationName: stop.name,
+			avoidFerries
 		});
+		// Drop a stale response if the user switched port (or mode) while
+		// this request was in flight.
+		if (selectedStop?.id !== stop.id || areaMode !== avoidFerries) return;
+		noFerryFreeRoute = result.noFerryFreeRoute === true;
 		driveTimeSeconds = result.durationSeconds;
 		distanceMeters = result.distanceMeters;
 		route = result.route.map((p) => ({ lat: p.lat, lng: p.lng }));
@@ -258,6 +294,7 @@
 		const stop = selectedStop;
 		if (!stop) return;
 		const result = await ferryService.departures(stop.id);
+		if (selectedStop?.id !== stop.id) return;
 		departures = result;
 		const destinations = [...new Set(result.map((d) => d.destination).filter((d) => d !== null))];
 		if (destinations.length <= 1) {
@@ -293,6 +330,7 @@
 	function selectStop(index: number) {
 		if (index === selectedIndex) return;
 		selectedIndex = index;
+		noFerryFreeRoute = false;
 		driveTimeSeconds = null;
 		distanceMeters = null;
 		route = [];
@@ -329,6 +367,7 @@
 		if (!pendingOrigin) return;
 		customOrigin = pendingOrigin;
 		originPlaced = true;
+		captureRefCamera();
 		loadStopsFor(customOrigin.lat, customOrigin.lng);
 	}
 
@@ -346,14 +385,92 @@
 	function onCameraIdle() {
 		if (suppressNextIdle) {
 			suppressNextIdle = false;
+			captureRefCamera();
 			return;
 		}
 		// Once placed, the pin is a normal map marker at a fixed coordinate —
 		// further panning/zooming is just regular map browsing and must not
 		// move it again.
-		if (!customOriginMode || originPlaced) return;
+		if (customOriginMode && !originPlaced) {
+			const center = mapComponent?.getCenter();
+			if (center) pendingOrigin = center;
+			return;
+		}
+		updateAreaSearchVisibility();
+	}
+
+	function captureRefCamera() {
 		const center = mapComponent?.getCenter();
-		if (center) pendingOrigin = center;
+		const zoom = mapComponent?.getZoom();
+		if (center && zoom !== undefined) refCamera = { center, zoom };
+		areaSearchVisible = false;
+	}
+
+	// Show the search button only for a real change of view: any zoom
+	// change, or a pan of more than ~20% of the visible map height (so a
+	// small nudge doesn't pop it up).
+	function updateAreaSearchVisibility() {
+		const center = mapComponent?.getCenter();
+		const zoom = mapComponent?.getZoom();
+		const bounds = mapComponent?.getBounds();
+		if (!center || zoom === undefined || !bounds) return;
+		if (!refCamera) {
+			// First idle after the map loads is the initial view itself.
+			refCamera = { center, zoom };
+			return;
+		}
+		const viewHeight = haversineMeters(
+			{ lat: bounds.south, lng: center.lng },
+			{ lat: bounds.north, lng: center.lng }
+		);
+		const moved =
+			zoom !== refCamera.zoom || haversineMeters(center, refCamera.center) > viewHeight * 0.2;
+		areaSearchVisible = moved;
+		if (moved) areaNotice = null;
+	}
+
+	async function searchArea() {
+		const bounds = mapComponent?.getBounds();
+		if (!bounds || areaSearching) return;
+		if (
+			bounds.north - bounds.south > MAX_AREA_LAT_SPAN ||
+			bounds.east - bounds.west > MAX_AREA_LNG_SPAN
+		) {
+			areaNotice = 'Zoom inn litt for å søke i dette området.';
+			return;
+		}
+		areaSearching = true;
+		areaNotice = null;
+		const result = await ferryService.stopsInArea(bounds, routingOrigin());
+		areaSearching = false;
+		captureRefCamera();
+		areaMode = true;
+		stops = sortStops(result);
+		selectedIndex = 0;
+		noFerryFreeRoute = false;
+		driveTimeSeconds = null;
+		distanceMeters = null;
+		route = [];
+		departures = [];
+		selectedDestination = null;
+		if (stops.length > 0) {
+			refreshDriveTime();
+			refreshDepartures();
+		}
+	}
+
+	function exitAreaMode() {
+		const origin = routingOrigin();
+		if (origin) {
+			animateCamera(origin, 10);
+			loadStopsFor(origin.lat, origin.lng);
+		} else {
+			areaMode = false;
+			noFerryFreeRoute = false;
+			stops = [];
+			route = [];
+			departures = [];
+		}
 	}
 
 	function handlePosition(pos: GeolocationPosition) {
@@ -363,7 +480,7 @@
 		// (e.g. stationary, or no compatible sensor) — treat unknown as
 		// "not driving" rather than guessing.
 		speedKmh = pos.coords.speed !== null ? pos.coords.speed * 3.6 : null;
-		if (stops.length === 0 && !loadingStops) {
+		if (stops.length === 0 && !loadingStops && !areaMode) {
 			loadStopsFor(position.lat, position.lng);
 		} else if (stops.length > 0 && shouldRefreshDriveTime(position)) {
 			refreshDriveTime();
@@ -480,6 +597,14 @@
 			<CustomOriginBanner placed={originPlaced} onexit={exitCustomOriginMode} />
 		{/if}
 
+		{#if areaMode}
+			<div class="area-banner">
+				<Search size={16} color="#60a5fa" />
+				<span class="message">Fergekaier i valgt område · kun rute uten annen ferge</span>
+				<button class="exit" onclick={exitAreaMode}>Vis nærmeste</button>
+			</div>
+		{/if}
+
 		<div
 			class="stats-bar"
 			role="button"
@@ -518,6 +643,11 @@
 					{formatDriveTime(driveTimeSeconds)}
 				</span>
 			</div>
+			{#if noFerryFreeRoute}
+				<p class="no-route">
+					Fant ingen rute til {selectedStop.name} uten å ta en annen ferge først.
+				</p>
+			{:else}
 			<div class="margins">
 				<div class="margin">
 					<div class="value">{formatMargin(marginFor(prevDep))}</div>
@@ -528,10 +658,26 @@
 					<div class="label">{nextDep ? `Rekker ${formatClock(nextDep.time)}` : 'Neste ferge'}</div>
 				</div>
 			</div>
+			{/if}
 		{:else}
-			<p class="loading">Fant ingen fergekaier i nærheten.</p>
+			<p class="loading">
+				{areaMode ? 'Fant ingen bilferger i dette området.' : 'Fant ingen fergekaier i nærheten.'}
+			</p>
 		{/if}
 		</div>
+
+		{#if position && !(customOriginMode && !originPlaced) && (areaSearchVisible || areaSearching || areaNotice)}
+			<div class="area-search-row">
+				{#if areaNotice}
+					<button class="area-search notice" onclick={() => (areaNotice = null)}>{areaNotice}</button>
+				{:else}
+					<button class="area-search" onclick={searchArea} disabled={areaSearching}>
+						<Search size={15} />
+						{areaSearching ? 'Søker…' : 'Søk etter fergekaier her'}
+					</button>
+				{/if}
+			</div>
+		{/if}
 	</div>
 
 	{#if position}
@@ -561,6 +707,8 @@
 
 	{#if sheetOpen && selectedStop}
 		<DepartureSheet
+			stopId={selectedStop.id}
+			destination={selectedDestination}
 			stopName={selectedStop.name}
 			departures={visibleDepartures}
 			{driveTimeSeconds}
@@ -705,6 +853,76 @@
 
 	.location-banner.warning {
 		background: rgba(217, 119, 6, 0.94);
+	}
+
+	.area-banner {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		background: rgba(17, 24, 39, 0.9);
+		border: 1px solid #3b82f6;
+		border-radius: 14px;
+		padding: 11px 14px;
+		color: white;
+	}
+
+	.area-banner .message {
+		flex: 1;
+		font-size: 13px;
+		font-weight: 500;
+	}
+
+	.area-banner .exit {
+		background: none;
+		border: none;
+		color: #60a5fa;
+		font-size: 12px;
+		font-weight: 600;
+		text-decoration: underline;
+		padding: 4px 0;
+		cursor: pointer;
+		font-family: inherit;
+		white-space: nowrap;
+	}
+
+	.area-search-row {
+		display: flex;
+		justify-content: center;
+	}
+
+	.area-search {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		background: white;
+		color: #1d4ed8;
+		border: none;
+		border-radius: 999px;
+		padding: 10px 18px;
+		font-family: inherit;
+		font-size: 14px;
+		font-weight: 700;
+		box-shadow: 0 3px 12px rgba(0, 0, 0, 0.3);
+		cursor: pointer;
+	}
+
+	.area-search:disabled {
+		opacity: 0.8;
+		cursor: default;
+	}
+
+	.area-search.notice {
+		background: rgba(17, 24, 39, 0.92);
+		color: white;
+		font-weight: 500;
+		font-size: 13px;
+	}
+
+	.no-route {
+		margin: 10px 0 2px;
+		font-size: 14px;
+		line-height: 1.35;
+		color: #fca5a5;
 	}
 
 	.stop-name-row {

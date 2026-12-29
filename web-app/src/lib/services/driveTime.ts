@@ -9,6 +9,7 @@ export async function getDriveTime(params: {
 	destLng: number;
 	destinationStopId?: string;
 	destinationName?: string;
+	avoidFerries?: boolean;
 }): Promise<DriveTimeResult> {
 	const empty: DriveTimeResult = { durationSeconds: null, distanceMeters: null, route: [] };
 	try {
@@ -19,10 +20,12 @@ export async function getDriveTime(params: {
 				origin: `${params.originLat},${params.originLng}`,
 				destination: `${params.destLat},${params.destLng}`,
 				...(params.destinationStopId ? { destinationStopId: params.destinationStopId } : {}),
-				...(params.destinationName ? { destinationName: params.destinationName } : {})
+				...(params.destinationName ? { destinationName: params.destinationName } : {}),
+				...(params.avoidFerries ? { avoidFerries: true } : {})
 			})
 		});
 		const data = await res.json();
+		if (data.error === 'no_ferry_free_route') return { ...empty, noFerryFreeRoute: true };
 		const points: [number, number][] | undefined = data.points;
 		return {
 			durationSeconds: typeof data.seconds === 'number' ? data.seconds : null,

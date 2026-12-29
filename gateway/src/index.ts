@@ -111,11 +111,18 @@ function decodePolyline(encoded: string): [number, number][] {
 }
 
 async function handleDriveTime(request: Request, env: Env): Promise<Response> {
-	const { origin, destination, destinationStopId, destinationName } = await request.json<{
+	const { origin, destination, destinationStopId, destinationName, avoidFerries } = await request.json<{
 		origin: string;
 		destination: string;
 		destinationStopId?: string;
 		destinationName?: string;
+		// When true, the route must reach the destination by road alone. Used
+		// for ports picked via "search this area", where the user deliberately
+		// chose a port that may not be the nearest one: we must not route them
+		// across some other ferry first. A route that still contains a ferry
+		// (Google may ignore the preference when no ferry-free road exists) is
+		// rejected with { error: 'no_ferry_free_route' } so the app can say so.
+		avoidFerries?: boolean;
 	}>();
 	if (!origin || !destination) {
 		return corsResponse(JSON.stringify({ error: 'origin and destination are required' }), 400);
@@ -135,21 +142,37 @@ async function handleDriveTime(request: Request, env: Env): Promise<Response> {
 			headers: {
 				'Content-Type': 'application/json',
 				'X-Goog-Api-Key': env.GOOGLE_MAPS_API_KEY,
-				'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
+				'X-Goog-FieldMask': avoidFerries
+					? 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.navigationInstruction.maneuver'
+					: 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
 			},
 			body: JSON.stringify({
 				origin: { location: { latLng: { latitude: originLat, longitude: originLng } } },
 				destination: { location: { latLng: { latitude: destLat, longitude: destLng } } },
 				travelMode: 'DRIVE',
 				routingPreference: 'TRAFFIC_AWARE',
+				...(avoidFerries ? { routeModifiers: { avoidFerries: true } } : {}),
 			}),
 		}
 	);
 
 	const data = await routesRes.json() as {
-		routes?: { duration: string; distanceMeters?: number; polyline?: { encodedPolyline: string } }[];
+		routes?: {
+			duration: string;
+			distanceMeters?: number;
+			polyline?: { encodedPolyline: string };
+			legs?: { steps?: { navigationInstruction?: { maneuver?: string } }[] }[];
+		}[];
 	};
 	const route = data.routes?.[0];
+	if (avoidFerries) {
+		const usesFerry = route?.legs?.some((leg) =>
+			leg.steps?.some((step) => step.navigationInstruction?.maneuver?.startsWith('FERRY'))
+		);
+		if (!route?.duration || usesFerry) {
+			return corsResponse(JSON.stringify({ error: 'no_ferry_free_route' }), 404);
+		}
+	}
 	if (!route?.duration) {
 		return corsResponse(JSON.stringify({ error: 'No route found', raw: data }), 502);
 	}

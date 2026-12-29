@@ -1,4 +1,4 @@
-import type { Departure, FerryStop } from '$lib/types';
+import { haversineMeters, type Departure, type FerryStop, type LatLng } from '$lib/types';
 
 const ENDPOINT = 'https://api.entur.io/journey-planner/v3/graphql';
 const HEADERS = {
@@ -89,19 +89,118 @@ export async function nearbyStops(lat: number, lng: number): Promise<FerryStop[]
 	}
 }
 
+export interface Bounds {
+	south: number;
+	west: number;
+	north: number;
+	east: number;
+}
+
+// Every car-ferry stop place inside the given map bounds, regardless of how
+// near it is — unlike nearbyStops(), which only returns what Entur's
+// proximity index considers close. Distances are straight-line from
+// `origin` (or 0 when there is no usable origin), only used for sorting and
+// the distance label.
+export async function stopsInArea(bounds: Bounds, origin: LatLng | null): Promise<FerryStop[]> {
+	// Two steps to keep the payload small: a bbox can hold thousands of
+	// (mostly bus) stops, so first fetch just ids + modes, then fetch quay
+	// lines only for the handful of water stops to find the car ferries.
+	const bboxQuery = `
+		query($minLat: Float!, $minLng: Float!, $maxLat: Float!, $maxLng: Float!) {
+			stopPlacesByBbox(
+				minimumLatitude: $minLat
+				minimumLongitude: $minLng
+				maximumLatitude: $maxLat
+				maximumLongitude: $maxLng
+				filterByInUse: true
+			) {
+				id
+				transportMode
+			}
+		}
+	`;
+	const detailsQuery = `
+		query($ids: [String]!) {
+			stopPlaces(ids: $ids) {
+				id
+				name
+				latitude
+				longitude
+				quays {
+					lines {
+						transportSubmode
+					}
+				}
+			}
+		}
+	`;
+	try {
+		const bboxRes = await fetch(ENDPOINT, {
+			method: 'POST',
+			headers: HEADERS,
+			body: JSON.stringify({
+				query: bboxQuery,
+				variables: {
+					minLat: bounds.south,
+					minLng: bounds.west,
+					maxLat: bounds.north,
+					maxLng: bounds.east
+				}
+			})
+		});
+		const bboxBody = await bboxRes.json();
+		const waterIds: string[] = (bboxBody.data.stopPlacesByBbox ?? [])
+			.filter((p: { transportMode?: string[] | null }) => (p.transportMode ?? []).includes('water'))
+			.map((p: { id: string }) => p.id);
+		if (waterIds.length === 0) return [];
+
+		const detailsRes = await fetch(ENDPOINT, {
+			method: 'POST',
+			headers: HEADERS,
+			body: JSON.stringify({ query: detailsQuery, variables: { ids: waterIds } })
+		});
+		const detailsBody = await detailsRes.json();
+		const places: (EnturStopPlace | null)[] = detailsBody.data.stopPlaces ?? [];
+		return places
+			.filter((p): p is EnturStopPlace => p !== null && hasCarFerry(p))
+			.map((p) => ({
+				id: p.id,
+				name: p.name,
+				latitude: p.latitude,
+				longitude: p.longitude,
+				distanceMeters: origin
+					? haversineMeters(origin, { lat: p.latitude, lng: p.longitude })
+					: 0
+			}));
+	} catch (err) {
+		console.error('[ferry] stopsInArea error', err);
+		return [];
+	}
+}
+
 interface EstimatedCall {
 	expectedDepartureTime: string;
 	destinationDisplay?: { frontText?: string };
 	serviceJourney?: { transportSubmode?: string };
 }
 
-export async function departures(stopId: string): Promise<Departure[]> {
-	const startTime = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+// Default window: from 2 hours ago (so the departure sheet can show the
+// ones just missed) to 48 hours ahead — long enough that the "next ferry"
+// is always found, even late at night when the next one is tomorrow.
+const DEFAULT_PAST_MS = 2 * 60 * 60 * 1000;
+const DEFAULT_RANGE_SECONDS = 50 * 60 * 60;
+
+export async function departures(
+	stopId: string,
+	window?: { start: Date; timeRangeSeconds: number }
+): Promise<Departure[]> {
+	const startTime = (window?.start ?? new Date(Date.now() - DEFAULT_PAST_MS)).toISOString();
+	const timeRange = window?.timeRangeSeconds ?? DEFAULT_RANGE_SECONDS;
 	const query = `
-		query($id: String!, $startTime: DateTime!) {
+		query($id: String!, $startTime: DateTime!, $timeRange: Int!) {
 			stopPlace(id: $id) {
 				quays {
-					estimatedCalls(startTime: $startTime, timeRange: 21600, numberOfDepartures: 20) {
+					estimatedCalls(startTime: $startTime, timeRange: $timeRange, numberOfDepartures: 500) {
 						expectedDepartureTime
 						destinationDisplay { frontText }
 						serviceJourney { transportSubmode }
@@ -114,7 +213,7 @@ export async function departures(stopId: string): Promise<Departure[]> {
 		const res = await fetch(ENDPOINT, {
 			method: 'POST',
 			headers: HEADERS,
-			body: JSON.stringify({ query, variables: { id: stopId, startTime } })
+			body: JSON.stringify({ query, variables: { id: stopId, startTime, timeRange } })
 		});
 		const body = await res.json();
 		const quays: { estimatedCalls: EstimatedCall[] }[] = body.data.stopPlace.quays;
@@ -130,9 +229,11 @@ export async function departures(stopId: string): Promise<Departure[]> {
 			}
 		}
 		all.sort((a, b) => a.time.getTime() - b.time.getTime());
+		// The same sailing can be listed on several quays of one stop place;
+		// dedupe per minute (not per hour:minute — the window spans days).
 		const seen = new Set<string>();
 		return all.filter((d) => {
-			const key = `${d.time.getHours()}:${d.time.getMinutes()}:${d.destination}`;
+			const key = `${Math.floor(d.time.getTime() / 60_000)}:${d.destination}`;
 			if (seen.has(key)) return false;
 			seen.add(key);
 			return true;
