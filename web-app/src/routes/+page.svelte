@@ -600,7 +600,10 @@
 		{#if areaMode}
 			<div class="area-banner">
 				<Search size={16} color="#60a5fa" />
-				<span class="message">Fergekaier i valgt område · kun rute uten annen ferge</span>
+				<span class="message">
+					Fergekaier i valgt område
+					<small>Ruter uten å ta annen ferge først</small>
+				</span>
 				<button class="exit" onclick={exitAreaMode}>Vis nærmeste</button>
 			</div>
 		{/if}
@@ -638,10 +641,12 @@
 					/>
 				</button>
 				<span class="stop-name">{selectedStop.name}</span>
-				<span class="drive-time">
-					<Car class="car-icon" size={14} aria-hidden="true" />
-					{formatDriveTime(driveTimeSeconds)}
-				</span>
+				{#if !noFerryFreeRoute}
+					<span class="drive-time">
+						<Car class="car-icon" size={14} aria-hidden="true" />
+						{formatDriveTime(driveTimeSeconds)}
+					</span>
+				{/if}
 			</div>
 			{#if noFerryFreeRoute}
 				<p class="no-route">
@@ -869,7 +874,15 @@
 	.area-banner .message {
 		flex: 1;
 		font-size: 13px;
-		font-weight: 500;
+		font-weight: 600;
+	}
+
+	.area-banner small {
+		display: block;
+		font-size: 11px;
+		font-weight: 400;
+		color: rgba(255, 255, 255, 0.55);
+		margin-top: 1px;
 	}
 
 	.area-banner .exit {

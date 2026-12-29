@@ -173,8 +173,13 @@
 		if (!listEl) return;
 		const next = listEl.querySelector<HTMLElement>('.row.next');
 		if (!next) return;
-		const offset = next.offsetTop - listEl.offsetTop;
-		listEl.scrollTo({ top: Math.max(0, offset - 90) });
+		// Land on a whole row just below the sticky day header: show the
+		// one before the next departure (if it's a row, not a header) too.
+		const header = listEl.querySelector<HTMLElement>('.day-header');
+		const headerH = header?.offsetHeight ?? 0;
+		const prev = next.previousElementSibling as HTMLElement | null;
+		const anchor = prev?.classList.contains('row') ? prev : next;
+		listEl.scrollTo({ top: Math.max(0, anchor.offsetTop - listEl.offsetTop - headerH - 2) });
 	}
 
 	onMount(async () => {
